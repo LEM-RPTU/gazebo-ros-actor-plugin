@@ -48,6 +48,19 @@ class PoseArrayPublisher(Node):
         self.publisher = self.create_publisher(PoseArray, self.get_parameter('topic').value, qos_profile)
         self.get_logger().info('PoseArray publisher node started')
 
+        # The latched (TRANSIENT_LOCAL) message alone is not enough: ros_gz_bridge (Humble) cannot
+        # override the durability of its subscriptions, so it subscribes VOLATILE and only receives
+        # messages published after it connected. Therefore publish again whenever a new subscriber
+        # connects, e.g. when the actor's bridge starts after this node.
+        self.known_subscriber_count = 0
+        self.subscriber_check_timer = self.create_timer(0.5, self.publish_to_new_subscribers)
+
+    def publish_to_new_subscribers(self):
+        subscriber_count = self.publisher.get_subscription_count()
+        if subscriber_count > self.known_subscriber_count:
+            self.publish_pose_array()
+        self.known_subscriber_count = subscriber_count
+
     def publish_pose_array(self):
         pose_array_msg = PoseArray()
         pose_array_msg.header.stamp = self.get_clock().now().to_msg()
@@ -86,8 +99,16 @@ def main(args=None):
     rclpy.init(args=args)
     node = PoseArrayPublisher()
     node.publish_pose_array()
+    # Keep the node alive, so subscribers that start later (e.g. the ROS-Gazebo bridge of an actor
+    # spawned afterwards) still receive the path. If the node exited right away, the latched message
+    # would disappear with it.
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
     node.destroy_node()
-    rclpy.shutdown()
+    if rclpy.ok():  # Ctrl+C may have shut rclpy down already
+        rclpy.shutdown()
 
 if __name__ == '__main__':
     main()

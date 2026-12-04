@@ -154,6 +154,14 @@ def generate_launch_description():
         output='screen'              
     )
 
+    # Fully qualified ROS topic of the path, e.g. /<actor_namespace>/<model_name>/cmd_path.
+    # The bridge's QoS overrides must name exactly this topic, otherwise they are ignored.
+    # (Durability cannot be overridden for bridge subscriptions, so the bridge always subscribes
+    # VOLATILE; path_publisher.py therefore re-publishes when the bridge connects.)
+    cmd_path_topic = PythonExpression([
+        "'/' + '/'.join(part for part in '", namespace, "/", model_name, "/cmd_path'.split('/') if part)"
+    ])
+
     # Bridge to control the actor via ROS2 topics
     ros_gz_bridge = Node(
         package='ros_gz_bridge',
@@ -171,10 +179,9 @@ def generate_launch_description():
             ]),
         ],
         parameters=[{
-            'qos_overrides./cmd_path.subscription.durability': 'transient_local',
-            'qos_overrides./cmd_path.subscription.reliability': 'reliable',
-            'qos_overrides./cmd_path.subscription.history': 'keep_last',
-            'qos_overrides./cmd_path.subscription.depth': 1,
+            ('qos_overrides.', cmd_path_topic, '.subscription.reliability'): 'reliable',
+            ('qos_overrides.', cmd_path_topic, '.subscription.history'): 'keep_last',
+            ('qos_overrides.', cmd_path_topic, '.subscription.depth'): 1,
         }],
         namespace=namespace,
         output='screen'
