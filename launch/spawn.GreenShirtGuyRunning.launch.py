@@ -1,7 +1,7 @@
 import os
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, AppendEnvironmentVariable
-from launch.substitutions import LaunchConfiguration, Command, PythonExpression
+from launch.substitutions import LaunchConfiguration, Command
 from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory
 
@@ -24,11 +24,9 @@ def generate_launch_description():
     pitch_pose = LaunchConfiguration('pitch_pose', default='0.0')
     yaw_pose = LaunchConfiguration('yaw_pose', default='0.0')
     namespace = LaunchConfiguration('actor_namespace', default='')
-    follow_mode = LaunchConfiguration('follow_mode', default='velocity')
     linear_velocity = LaunchConfiguration('max_velocity', default='1.0')
     publish_pose = LaunchConfiguration('publish_pose', default='true')
     pose_publish_rate = LaunchConfiguration('pose_publish_rate', default='30.0')
-    gazebo_topic_prefix = LaunchConfiguration('gazebo_topic_prefix', default='')
     gazebo_resource_path = LaunchConfiguration('gazebo_resource_path')
 
     declare_model_name_cmd = DeclareLaunchArgument(
@@ -82,19 +80,13 @@ def generate_launch_description():
     declare_actor_namespace_cmd = DeclareLaunchArgument(
         name='actor_namespace',
         default_value='',
-        description='Namespace of the Gazebo actor in ROS'
-    )
-
-    declare_follow_mode_cmd = DeclareLaunchArgument(
-        name='follow_mode',
-        default_value='velocity',
-        description='Mode of the actor. Can be string "velocity" or "path"'
+        description='ROS namespace of the actor. Its topics and action are /<actor_namespace>/<model_name>/cmd_vel, /pose, ...'
     )
 
     declare_max_velocity_cmd = DeclareLaunchArgument(
         name='max_velocity',
         default_value='3.0',
-        description='Maximum translational velocity of actor. Must be positive float.'
+        description='Walking speed on a path, in m/s (fixed at spawn; cmd_vel sets its own speed)'
     )
 
     declare_publish_pose_cmd = DeclareLaunchArgument(
@@ -109,17 +101,10 @@ def generate_launch_description():
         description='Publishing rate of the actor pose in Hz.'
     )
 
-    declare_gazebo_topic_prefix_cmd = DeclareLaunchArgument(
-        name='gazebo_topic_prefix',
-        default_value='',
-        description='Prefix of Gazebo(!) topics of actor. Useful when spawning multiple actors to avoid topic name clashes.'
-    )
-
     model_string = Command([
         'xacro ', xacro_sdf_model_path,
         ' actor_name:=', model_name,
-        ' gazebo_topic_prefix:=', gazebo_topic_prefix,
-        ' follow_mode:=', follow_mode,
+        ' ros_namespace:=', namespace,
         ' linear_velocity:=', linear_velocity,
         ' publish_pose:=', publish_pose,
         ' pose_publish_rate:=', pose_publish_rate,
@@ -149,42 +134,11 @@ def generate_launch_description():
             '-Y', yaw_pose,
             '-P', pitch_pose,
             '-R', roll_pose,
-            '-allow_renaming' # so you can spawn multiple actors
+            # No '-allow_renaming': Gazebo refuses an actor whose name is taken. Otherwise re-running a
+            # launch file adds a renamed duplicate (e.g. Doctor_0) that nobody can address, while the
+            # commands go to the first actor. Several actors of one skin need different model_names.
         ],
         output='screen'              
-    )
-
-    # Fully qualified ROS topic of the path, e.g. /<actor_namespace>/<model_name>/cmd_path.
-    # The bridge's QoS overrides must name exactly this topic, otherwise they are ignored.
-    # (Durability cannot be overridden for bridge subscriptions, so the bridge always subscribes
-    # VOLATILE; path_publisher.py therefore re-publishes when the bridge connects.)
-    cmd_path_topic = PythonExpression([
-        "'/' + '/'.join(part for part in '", namespace, "/", model_name, "/cmd_path'.split('/') if part)"
-    ])
-
-    # Bridge to control the actor via ROS2 topics
-    ros_gz_bridge = Node(
-        package='ros_gz_bridge',
-        executable='parameter_bridge',
-        name='actor_bridge',
-        arguments=[
-             PythonExpression([
-                "'", model_name, "/cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist'"
-            ]),
-            PythonExpression([
-                "'", model_name, "/cmd_path@geometry_msgs/msg/PoseArray]gz.msgs.Pose_V'"
-            ]),
-            PythonExpression([
-                "'", model_name, "/pose@geometry_msgs/msg/Pose[gz.msgs.Pose'"
-            ]),
-        ],
-        parameters=[{
-            ('qos_overrides.', cmd_path_topic, '.subscription.reliability'): 'reliable',
-            ('qos_overrides.', cmd_path_topic, '.subscription.history'): 'keep_last',
-            ('qos_overrides.', cmd_path_topic, '.subscription.depth'): 1,
-        }],
-        namespace=namespace,
-        output='screen'
     )
 
     # Create the launch description and populate
@@ -201,16 +155,12 @@ def generate_launch_description():
     ld.add_action(declare_spawn_pitch_cmd)
     ld.add_action(declare_spawn_yaw_cmd)
     ld.add_action(declare_actor_namespace_cmd)
-    ld.add_action(declare_follow_mode_cmd)
     ld.add_action(declare_max_velocity_cmd)
     ld.add_action(declare_publish_pose_cmd)
     ld.add_action(declare_pose_publish_rate_cmd)
-    ld.add_action(declare_gazebo_topic_prefix_cmd)
     # Gazebo model path adding / environmet variables
     ld.add_action(append_gazebo_model_path_env_models) 
     ld.add_action(gz_resource_path)
-    # ROS-Gazebo bridge
-    ld.add_action(ros_gz_bridge)
     # Spawn model
     ld.add_action(spawn_cmd)
 

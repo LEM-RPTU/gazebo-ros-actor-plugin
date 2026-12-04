@@ -13,6 +13,8 @@ endif()
 # Find dependencies
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(rclcpp_action REQUIRED)
+find_package(nav2_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(ignition-gazebo6 REQUIRED)
@@ -34,6 +36,8 @@ target_include_directories(${PROJECT_NAME} PUBLIC
 
 ament_target_dependencies(${PROJECT_NAME}
   rclcpp
+  rclcpp_action
+  nav2_msgs
   geometry_msgs
   nav_msgs
 )
@@ -69,9 +73,9 @@ install(DIRECTORY
   DESTINATION share/${PROJECT_NAME}
 )
 
-# Install scripts
+# Example client of the follow_path action
 install(PROGRAMS
-  scripts/path_publisher.py
+  scripts/follow_path_client.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
