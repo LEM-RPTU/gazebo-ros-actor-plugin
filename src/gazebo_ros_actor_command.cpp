@@ -4,17 +4,55 @@ using namespace gazebo_ros_actor_plugin;
 
 GazeboRosActorCommand::GazeboRosActorCommand()
   : actorEntity_(gz::sim::kNullEntity),
-    animationFactor_(4.0),
+    animationFactor_(2.0),
     lastUpdate_(std::chrono::steady_clock::duration::zero()),
-    followMode_("velocity"),
-    targetVel_(gz::math::Pose3d::Zero),
     linVelocity_(1.0),
     angVelocity_(IGN_DTOR(10)),
     idx_(0),
     linTolerance_(0.1),
     angTolerance_(IGN_DTOR(5)),
-    defaultRotation_(M_PI/2),
-    pathCompletedLogged_(false) {
+    defaultRotation_(M_PI/2) {
+}
+
+GazeboRosActorCommand::~GazeboRosActorCommand() {
+  if (this->rosExecutor_) {
+    this->rosExecutor_->cancel();
+  }
+  if (this->rosSpinThread_.joinable()) {
+    this->rosSpinThread_.join();
+  }
+  // No rclcpp::shutdown(): other actors in the same Gazebo process may still use ROS.
+}
+
+void GazeboRosActorCommand::StartRosNode(
+    const std::string &actorName, const std::string &rosNamespace) {
+  if (!rclcpp::ok()) {
+    // Gazebo handles Ctrl+C itself, so do not install ROS signal handlers in its process.
+    rclcpp::init(0, nullptr, rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None);
+  }
+  // Topics are private ("~/..."), so they are /<ros_namespace>/<actor name>/cmd_vel etc.
+  this->rosNode_ = std::make_shared<rclcpp::Node>(actorName, rosNamespace);
+
+  this->velSub_ = this->rosNode_->create_subscription<geometry_msgs::msg::Twist>(
+    "~/cmd_vel", 10,
+    std::bind(&GazeboRosActorCommand::VelCallback, this, std::placeholders::_1));
+  if (this->publishPose_) {
+    this->posePub_ = this->rosNode_->create_publisher<geometry_msgs::msg::PoseStamped>("~/pose", 10);
+  }
+  this->followPathServer_ = rclcpp_action::create_server<FollowPath>(
+    this->rosNode_, "~/follow_path",
+    std::bind(&GazeboRosActorCommand::HandleGoal, this, std::placeholders::_1, std::placeholders::_2),
+    std::bind(&GazeboRosActorCommand::HandleCancel, this, std::placeholders::_1),
+    std::bind(&GazeboRosActorCommand::HandleAccepted, this, std::placeholders::_1));
+
+  this->rosExecutor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
+  this->rosExecutor_->add_node(this->rosNode_);
+  this->rosSpinThread_ = std::thread([this]() { this->rosExecutor_->spin(); });
+
+  ignmsg << "Actor [" << actorName << "] listens on " << this->velSub_->get_topic_name()
+         << ", offers the action " << this->rosNode_->get_fully_qualified_name() << "/follow_path"
+         << (this->posePub_ ? " and publishes its pose on " + std::string(this->posePub_->get_topic_name()) : "")
+         << std::endl;
 }
 
 void GazeboRosActorCommand::Configure(
@@ -32,14 +70,14 @@ void GazeboRosActorCommand::Configure(
     return;
   }
 
-  if (_sdf->HasElement("follow_mode")) {
-    this->followMode_ = _sdf->Get<std::string>("follow_mode");
+  if (_sdf->HasElement("follow_mode") || _sdf->HasElement("vel_topic") ||
+      _sdf->HasElement("path_topic") || _sdf->HasElement("pose_topic")) {
+    ignwarn << "Actor SDF elements <follow_mode>, <vel_topic>, <path_topic> and <pose_topic> are "
+            << "obsolete and ignored: every actor listens on ~/cmd_vel, offers ~/follow_path and publishes ~/pose." << std::endl;
   }
-  if (_sdf->HasElement("vel_topic")) {
-    this->velTopic_ = _sdf->Get<std::string>("vel_topic");
-  }
-  if (_sdf->HasElement("path_topic")) {
-    this->pathTopic_ = _sdf->Get<std::string>("path_topic");
+  std::string rosNamespace;
+  if (_sdf->HasElement("ros_namespace")) {
+    rosNamespace = _sdf->Get<std::string>("ros_namespace");
   }
   if (_sdf->HasElement("linear_tolerance")) {
     this->linTolerance_ = _sdf->Get<double>("linear_tolerance");
@@ -58,11 +96,6 @@ void GazeboRosActorCommand::Configure(
   }
   if (_sdf->HasElement("default_rotation")) {
     this->defaultRotation_ = _sdf->Get<double>("default_rotation");
-  }
-  if (_sdf->HasElement("pose_topic")){
-    this->poseTopic_ = _sdf->Get<std::string>("pose_topic");
-  } else {
-    this->poseTopic_ = "pose";
   }
   if (_sdf->HasElement("publish_pose")) {
     this->publishPose_ = _sdf->Get<bool>("publish_pose");
@@ -95,25 +128,10 @@ void GazeboRosActorCommand::Configure(
   if (_sdf->HasElement("pose_offset_yaw")) {
     offset_yaw = _sdf->Get<double>("pose_offset_yaw");
   }
-  this->pose_offset = gz::math::Pose3d(
+  this->poseOffset_ = gz::math::Pose3d(
     offset_x, offset_y, offset_z,
     offset_roll, offset_pitch, offset_yaw
   );
-
-  // Create the publisher
-  if (this->publishPose_) {
-    this->posePub_ = this->node_.Advertise<gz::msgs::Pose>(this->poseTopic_);
-    if (!this->posePub_) {
-      ignwarn << "Failed to advertise pose topic [" << this->poseTopic_ << "]. "
-              << "Pose will not be published." << std::endl;
-      this->publishPose_ = false;
-    } else {
-      ignmsg << "Publishing actor pose on [" << this->poseTopic_ << "] at "
-            << this->posePublishRate_ << " Hz" << std::endl;
-    }
-  }
-
-
 
   std::string animationName;
 
@@ -188,52 +206,134 @@ void GazeboRosActorCommand::Configure(
     _ecm.CreateComponent(_entity, gz::sim::components::TrajectoryPose(initialPose));
   }
 
-  if (!this->node_.Subscribe(this->velTopic_, &GazeboRosActorCommand::VelCallback, this)) {
-    ignerr << "Failed to subscribe to velocity topic: " << this->velTopic_ << std::endl;
-  }
-
-  if (!this->node_.Subscribe(this->pathTopic_, &GazeboRosActorCommand::PathCallback, this)) {
-    ignerr << "Failed to subscribe to path topic: " << this->pathTopic_ << std::endl;
-  }
-
   this->lastUpdate_ = std::chrono::steady_clock::duration::zero();
+
+  auto nameComp = _ecm.Component<gz::sim::components::Name>(_entity);
+  const std::string actorName = nameComp ? nameComp->Data() : "actor";
+  try {
+    this->StartRosNode(actorName, rosNamespace);
+  } catch (const std::exception &e) {
+    // e.g. an actor name that is not a valid ROS node name
+    ignerr << "Actor [" << actorName << "]: cannot start its ROS node: " << e.what() << std::endl;
+  }
 }
 
-void GazeboRosActorCommand::VelCallback(const gz::msgs::Twist &msg) {
-  std::lock_guard<std::mutex> lock(this->mutex_);
-  ignition::math::Vector3d velCmd;
-  velCmd.X() = msg.linear().x();
-  velCmd.Z() = msg.angular().z();
-  this->cmdQueue_.push(velCmd);
+void GazeboRosActorCommand::VelCallback(const geometry_msgs::msg::Twist::SharedPtr msg) {
+  std::shared_ptr<FollowPathGoalHandle> interruptedGoal;
+  {
+    std::lock_guard<std::mutex> lock(this->mutex_);
+    this->commandedLinearVelocity_ = msg->linear.x;
+    this->commandedAngularVelocity_ = msg->angular.z;
+    // Newest command wins: any velocity command (also a zero one) ends a path being followed.
+    this->targetPoses_.clear();
+    interruptedGoal = std::move(this->activeGoal_);
+    this->activeGoal_ = nullptr;
+  }
+  if (interruptedGoal) {
+    RCLCPP_INFO(this->rosNode_->get_logger(), "cmd_vel received: aborting the follow_path goal");
+    this->FinishGoal(interruptedGoal, GoalOutcome::kAborted);
+  }
 }
 
-void GazeboRosActorCommand::PathCallback(const gz::msgs::Pose_V &msg) {
-  std::lock_guard<std::mutex> lock(this->mutex_);
+rclcpp_action::GoalResponse GazeboRosActorCommand::HandleGoal(
+    const rclcpp_action::GoalUUID &/*uuid*/, std::shared_ptr<const FollowPath::Goal> goal) {
+  // The path must be in the frame of the published pose. Other frames would need tf, which a
+  // simulated actor does not have.
+  const std::string &frame = goal->path.header.frame_id;
+  if (!frame.empty() && frame != "world") {
+    RCLCPP_WARN(this->rosNode_->get_logger(),
+      "Rejecting follow_path goal: path frame_id is '%s', expected '' or 'world'", frame.c_str());
+    return rclcpp_action::GoalResponse::REJECT;
+  }
+  if (goal->path.poses.empty()) {
+    RCLCPP_WARN(this->rosNode_->get_logger(), "Rejecting follow_path goal: the path has no poses");
+    return rclcpp_action::GoalResponse::REJECT;
+  }
+  return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
+}
 
-  std::vector<gz::math::Vector3d> poses;
+rclcpp_action::CancelResponse GazeboRosActorCommand::HandleCancel(
+    const std::shared_ptr<FollowPathGoalHandle> /*goalHandle*/) {
+  return rclcpp_action::CancelResponse::ACCEPT;  // PreUpdate() stops the actor and ends the goal
+}
 
-  for (int i = 0; i < msg.pose_size(); ++i) {
-    const auto& pose = msg.pose(i);
-    double x = pose.position().x();
-    double y = pose.position().y();
-
-    gz::math::Quaterniond quat(
-      pose.orientation().w(),
-      pose.orientation().x(),
-      pose.orientation().y(),
-      pose.orientation().z()
-    );
-    double yaw = quat.Euler().Z();
-
-    poses.push_back(ignition::math::Vector3d(x, y, yaw));
+void GazeboRosActorCommand::HandleAccepted(const std::shared_ptr<FollowPathGoalHandle> goalHandle) {
+  // Convert the path once from the world frame into the trajectory frame the actor moves in
+  // (the trajectory pose is relative to the spawn pose, see PublishPose()).
+  std::vector<gz::math::Vector3d> waypoints;
+  for (const auto &stampedPose : goalHandle->get_goal()->path.poses) {
+    const auto &p = stampedPose.pose;
+    const gz::math::Pose3d worldPose(
+      p.position.x, p.position.y, p.position.z,
+      p.orientation.w, p.orientation.x, p.orientation.y, p.orientation.z);
+    const gz::math::Pose3d trajectoryPose = worldPose - this->poseOffset_;
+    waypoints.emplace_back(trajectoryPose.Pos().X(), trajectoryPose.Pos().Y(), trajectoryPose.Rot().Yaw());
   }
 
-  if (!poses.empty()) {
-    this->pathQueue_.push(poses);
-    ignmsg << "New path received with " << poses.size() << " waypoints" << std::endl;
-  } else {
-    ignwarn << "Received empty path" << std::endl;
+  std::shared_ptr<FollowPathGoalHandle> replacedGoal;
+  {
+    std::lock_guard<std::mutex> lock(this->mutex_);
+    replacedGoal = std::move(this->activeGoal_);
+    this->activeGoal_ = goalHandle;
+    this->targetPoses_ = std::move(waypoints);
+    this->idx_ = 0;
+    this->targetPose_ = this->targetPoses_.front();
+    // Newest command wins: forget the last velocity command, so the actor stands still afterwards.
+    this->commandedLinearVelocity_ = 0.0;
+    this->commandedAngularVelocity_ = 0.0;
   }
+  if (replacedGoal) {
+    RCLCPP_INFO(this->rosNode_->get_logger(), "New follow_path goal: aborting the previous one");
+    this->FinishGoal(replacedGoal, GoalOutcome::kAborted);
+  }
+  RCLCPP_INFO(this->rosNode_->get_logger(), "Following a path with %zu waypoints",
+    goalHandle->get_goal()->path.poses.size());
+}
+
+void GazeboRosActorCommand::FinishGoal(
+    const std::shared_ptr<FollowPathGoalHandle> &goalHandle, GoalOutcome outcome) {
+  auto result = std::make_shared<FollowPath::Result>();
+  try {
+    switch (outcome) {
+      case GoalOutcome::kSucceeded: goalHandle->succeed(result); break;
+      case GoalOutcome::kAborted:   goalHandle->abort(result);   break;
+      case GoalOutcome::kCanceled:  goalHandle->canceled(result); break;
+    }
+  } catch (const std::exception &e) {
+    // Must not escape: this may run in Gazebo's update thread.
+    ignerr << "Cannot end follow_path goal: " << e.what() << std::endl;
+  }
+}
+
+bool GazeboRosActorCommand::PublishIsDue(const std::chrono::steady_clock::duration &simTime) {
+  std::chrono::duration<double> sinceLastPublish = simTime - this->lastPublishTime_;
+  if (sinceLastPublish.count() < 1.0 / std::max(0.1, this->posePublishRate_)) {
+    return false;
+  }
+  this->lastPublishTime_ = simTime;
+  return true;
+}
+
+void GazeboRosActorCommand::PublishPose(
+    const gz::math::Pose3d &trajectoryPose, const std::chrono::steady_clock::duration &simTime) {
+  if (!this->posePub_) {
+    return;
+  }
+
+  // The trajectory pose is relative to the spawn pose; poseOffset_ turns it into the world frame.
+  const gz::math::Pose3d worldPose = trajectoryPose + this->poseOffset_;
+  geometry_msgs::msg::PoseStamped msg;
+  // Simulation time, the same time base as /clock (nodes with use_sim_time).
+  msg.header.stamp = rclcpp::Time(std::chrono::duration_cast<std::chrono::nanoseconds>(simTime).count(), RCL_ROS_TIME);
+  msg.header.frame_id = "world";
+  msg.pose.position.x = worldPose.Pos().X();
+  msg.pose.position.y = worldPose.Pos().Y();
+  msg.pose.position.z = worldPose.Pos().Z();
+  msg.pose.orientation.w = worldPose.Rot().W();
+  msg.pose.orientation.x = worldPose.Rot().X();
+  msg.pose.orientation.y = worldPose.Rot().Y();
+  msg.pose.orientation.z = worldPose.Rot().Z();
+  this->posePub_->publish(msg);
 }
 
 void GazeboRosActorCommand::PreUpdate(
@@ -242,118 +342,59 @@ void GazeboRosActorCommand::PreUpdate(
 
   IGN_PROFILE("GazeboRosActorCommand::PreUpdate");
 
-
-  std::chrono::duration<double> dt = _info.simTime - this->lastUpdate_;
+  const double dt = std::chrono::duration<double>(_info.simTime - this->lastUpdate_).count();
   this->lastUpdate_ = _info.simTime;
 
   auto trajPoseComp = _ecm.Component<gz::sim::components::TrajectoryPose>(this->actorEntity_);
-  auto trajectoryPose = trajPoseComp->Data();
-  auto currentPose = trajectoryPose;
+  if (nullptr == trajPoseComp) {
+    return;  // Configure() did not finish, nothing to move
+  }
+  const gz::math::Pose3d currentPose = trajPoseComp->Data();
 
-  gz::math::Vector3d rpy = currentPose.Rot().Euler();
-  gz::math::Pose3d newPose = currentPose;
-
-  // publish the global/world-frame pose 
-  if (this->publishPose_ && this->posePub_.HasConnections()){
-    auto now = _info.simTime;
-    std::chrono::duration<double> periodSinceLast = now - this->lastPosePublishTime_;
-    if (periodSinceLast < std::chrono::duration<double>(1.0 / std::max(0.1, this->posePublishRate_))){
-      return;
-    }else{
-      gz::math::Pose3d absolutePose = currentPose + this->pose_offset;
-      // Now publish safely
-      gz::msgs::Pose msg;
-      gz::msgs::Set(&msg, absolutePose);
-      this->posePub_.Publish(msg);
-      this->lastPosePublishTime_ = now;
-    }
+  // Only skips publishing when nothing is due; the actor must move in every update.
+  const bool publishDue = this->PublishIsDue(_info.simTime);
+  if (publishDue) {
+    this->PublishPose(currentPose, _info.simTime);
   }
 
+  gz::math::Pose3d newPose = currentPose;
   double distanceTraveled = 0.0;
-
-  if (this->followMode_ == "path") {
+  // The goal is ended / gets feedback after the lock is released (see FinishGoal()).
+  std::shared_ptr<FollowPathGoalHandle> finishedGoal;
+  GoalOutcome finishedGoalOutcome = GoalOutcome::kSucceeded;
+  std::shared_ptr<FollowPathGoalHandle> feedbackGoal;
+  auto feedback = std::make_shared<FollowPath::Feedback>();
+  {
     std::lock_guard<std::mutex> lock(this->mutex_);
-
-    if (!this->pathQueue_.empty()) {
-      this->targetPoses_ = this->pathQueue_.front();
-      this->pathQueue_.pop();
-
-      this->idx_ = 0;
-      if (!this->targetPoses_.empty()) {
-        this->targetPose_ = this->targetPoses_.at(this->idx_);
-        this->pathCompletedLogged_ = false;
-        ignmsg << "New path loaded with " << this->targetPoses_.size()
-          << " waypoints" << std::endl;
-      }
+    if (this->activeGoal_ && this->activeGoal_->is_canceling()) {
+      this->targetPoses_.clear();  // stop where the actor is
+      finishedGoal = std::move(this->activeGoal_);
+      this->activeGoal_ = nullptr;
+      finishedGoalOutcome = GoalOutcome::kCanceled;
     }
 
-    if (this->targetPoses_.empty() || this->idx_ >= static_cast<int>(this->targetPoses_.size())) {
-      this->lastUpdate_ = _info.simTime;
-      return;
-    }
-
-    gz::math::Vector2d targetPos2d(this->targetPose_.X(), this->targetPose_.Y());
-    gz::math::Vector2d currentPos2d(currentPose.Pos().X(), currentPose.Pos().Y());
-    gz::math::Vector2d pos = targetPos2d - currentPos2d;
-    double distance = pos.Length();
-
-    if (distance < this->linTolerance_) {
-      if (this->idx_ < static_cast<int>(this->targetPoses_.size()) - 1) {
-        this->ChooseNewTarget();
-        pos.X() = this->targetPose_.X() - currentPose.Pos().X();
-        pos.Y() = this->targetPose_.Y() - currentPose.Pos().Y();
-      } else {
-        if (!this->pathCompletedLogged_) {
-          ignmsg << "Path completed - all waypoints reached" << std::endl;
-          this->pathCompletedLogged_ = true;
-        }
-        pos.X() = 0;
-        pos.Y() = 0;
-      }
-    }
-
-    if (pos.Length() != 0) {
-      pos = pos / pos.Length();
-    }
-
-    double targetYaw = std::atan2(pos.Y(), pos.X());
-
-    newPose.Rot() = gz::math::Quaterniond(0, 0, targetYaw);
-
-    if (pos.Length() != 0) {
-      newPose.Pos().X() += pos.X() * this->linVelocity_ * dt.count();
-      newPose.Pos().Y() += pos.Y() * this->linVelocity_ * dt.count();
-      distanceTraveled = (pos * this->linVelocity_ * dt.count()).Length();
-    }
-
-  } else if (this->followMode_ == "velocity") {
-    std::lock_guard<std::mutex> lock(this->mutex_);
-
-    if (!this->cmdQueue_.empty()) {
-      gz::math::Vector3d vel = this->cmdQueue_.front();
-      this->cmdQueue_.pop();
-
-      this->targetVel_.Pos().X() = vel.X();
-      this->targetVel_.Rot() = gz::math::Quaterniond(0, 0, vel.Z());
-    }
-
-    if (std::abs(this->targetVel_.Pos().X()) > 0.001 ||
-        std::abs(this->targetVel_.Rot().Euler().Z()) > 0.001) {
-      double dx = this->targetVel_.Pos().X() *
-        std::cos(currentPose.Rot().Euler().Z()) * dt.count();
-      double dy = this->targetVel_.Pos().X() *
-        std::sin(currentPose.Rot().Euler().Z()) * dt.count();
-
-      newPose.Pos().X() += dx;
-      newPose.Pos().Y() += dy;
-
-      double newYaw = rpy.Z() + this->targetVel_.Rot().Euler().Z() * dt.count();
-      newPose.Rot() = gz::math::Quaterniond(0, 0, newYaw);
-
-      distanceTraveled = std::sqrt(dx * dx + dy * dy);
+    if (!this->targetPoses_.empty()) {
+      distanceTraveled = this->MoveAlongPath(currentPose, dt, newPose);
     } else {
-      this->targetVel_ = gz::math::Pose3d::Zero;
+      distanceTraveled = this->MoveWithVelocity(currentPose, dt, newPose);
     }
+
+    if (this->activeGoal_ && this->targetPoses_.empty()) {
+      // MoveAlongPath() reached the last waypoint.
+      finishedGoal = std::move(this->activeGoal_);
+      this->activeGoal_ = nullptr;
+      finishedGoalOutcome = GoalOutcome::kSucceeded;
+    } else if (this->activeGoal_ && publishDue) {
+      feedbackGoal = this->activeGoal_;
+      feedback->distance_to_goal = this->RemainingPathLength(newPose);
+      feedback->speed = this->linVelocity_;
+    }
+  }
+  if (finishedGoal) {
+    this->FinishGoal(finishedGoal, finishedGoalOutcome);
+  }
+  if (feedbackGoal) {
+    feedbackGoal->publish_feedback(feedback);
   }
 
   *trajPoseComp = gz::sim::components::TrajectoryPose(newPose);
@@ -379,6 +420,65 @@ void GazeboRosActorCommand::PreUpdate(
       gz::sim::components::AnimationTime::typeId,
       gz::sim::ComponentState::OneTimeChange);
   }
+}
+
+double GazeboRosActorCommand::MoveAlongPath(
+    const gz::math::Pose3d &currentPose, double dt, gz::math::Pose3d &newPose) {
+  gz::math::Vector2d targetPos2d(this->targetPose_.X(), this->targetPose_.Y());
+  gz::math::Vector2d currentPos2d(currentPose.Pos().X(), currentPose.Pos().Y());
+  gz::math::Vector2d pos = targetPos2d - currentPos2d;
+
+  if (pos.Length() < this->linTolerance_) {
+    if (this->idx_ < static_cast<int>(this->targetPoses_.size()) - 1) {
+      this->ChooseNewTarget();
+      pos.X() = this->targetPose_.X() - currentPose.Pos().X();
+      pos.Y() = this->targetPose_.Y() - currentPose.Pos().Y();
+    } else {
+      ignmsg << "Path completed - all waypoints reached" << std::endl;
+      this->targetPoses_.clear();
+      return 0.0;  // stand still, keep the current heading
+    }
+  }
+
+  if (pos.Length() < 1e-9) {
+    return 0.0;  // next waypoint equals the current position: no direction to walk in yet
+  }
+  pos = pos / pos.Length();
+  newPose.Rot() = gz::math::Quaterniond(0, 0, std::atan2(pos.Y(), pos.X()));
+  newPose.Pos().X() += pos.X() * this->linVelocity_ * dt;
+  newPose.Pos().Y() += pos.Y() * this->linVelocity_ * dt;
+  return this->linVelocity_ * dt;
+}
+
+double GazeboRosActorCommand::MoveWithVelocity(
+    const gz::math::Pose3d &currentPose, double dt, gz::math::Pose3d &newPose) {
+  if (std::abs(this->commandedLinearVelocity_) <= 0.001 &&
+      std::abs(this->commandedAngularVelocity_) <= 0.001) {
+    return 0.0;
+  }
+  const double yaw = currentPose.Rot().Euler().Z();
+  const double dx = this->commandedLinearVelocity_ * std::cos(yaw) * dt;
+  const double dy = this->commandedLinearVelocity_ * std::sin(yaw) * dt;
+
+  newPose.Pos().X() += dx;
+  newPose.Pos().Y() += dy;
+  newPose.Rot() = gz::math::Quaterniond(0, 0, yaw + this->commandedAngularVelocity_ * dt);
+
+  return std::sqrt(dx * dx + dy * dy);
+}
+
+double GazeboRosActorCommand::RemainingPathLength(const gz::math::Pose3d &currentPose) const {
+  if (this->targetPoses_.empty()) {
+    return 0.0;
+  }
+  // From the actor to the current target, then along the remaining waypoints.
+  double length = std::hypot(this->targetPose_.X() - currentPose.Pos().X(),
+                             this->targetPose_.Y() - currentPose.Pos().Y());
+  for (size_t i = this->idx_ + 1; i < this->targetPoses_.size(); ++i) {
+    length += std::hypot(this->targetPoses_[i].X() - this->targetPoses_[i - 1].X(),
+                         this->targetPoses_[i].Y() - this->targetPoses_[i - 1].Y());
+  }
+  return length;
 }
 
 void GazeboRosActorCommand::ChooseNewTarget() {

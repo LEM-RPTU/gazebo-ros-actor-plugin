@@ -1,0 +1,17 @@
+# Path for scripts/follow_path_client.py, used by launch/follow_path_example.launch.py:
+# one counter-clockwise circle (radius 2 m) around the world origin, back to the start (2, 0).
+/**/follow_path_client:
+  ros__parameters:
+    use_sim_time: true
+    # [x, y, yaw] per waypoint, in the world frame (m, rad). The actor walks straight from one
+    # waypoint to the next; the yaw is sent along but not used by the actor.
+    waypoints: [
+       1.414,  1.414,  2.356,   # 45 deg
+       0.0,    2.0,    3.142,   # 90 deg
+      -1.414,  1.414, -2.356,   # 135 deg
+      -2.0,    0.0,   -1.571,   # 180 deg
+      -1.414, -1.414, -0.785,   # 225 deg
+       0.0,   -2.0,    0.0,     # 270 deg
+       1.414, -1.414,  0.785,   # 315 deg
+       2.0,    0.0,    1.571,   # 360 deg, back at the start
+    ]

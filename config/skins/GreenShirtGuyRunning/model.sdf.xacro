@@ -2,9 +2,9 @@
 <sdf version="1.8" xmlns:xacro="http://ros.org/wiki/xacro">
   <!-- Arguments -->
   <xacro:arg name="actor_name" default="GreenShirtGuyRunning"/>
-  <xacro:arg name="gazebo_topic_prefix" default=""/>
-  <xacro:arg name="follow_mode" default="velocity"/>
-  <xacro:arg name="linear_velocity" default="3.0"/>
+  <xacro:arg name="ros_namespace" default=""/>  <!-- ROS topics: /<ros_namespace>/<actor_name>/... -->
+  <xacro:arg name="linear_velocity" default="1.0"/>
+  <xacro:arg name="animation_factor" default="1.0"/>  <!-- s of walking animation per m walked -->
   <xacro:arg name="publish_pose" default="true"/>
   <xacro:arg name="pose_publish_rate" default="30.0"/>
   <xacro:arg name="pose_offset_x" default="0.0"/>
@@ -14,21 +14,7 @@
   <xacro:arg name="pose_offset_pitch" default="0.0"/>
   <xacro:arg name="pose_offset_yaw" default="0.0"/>
 
-  <!-- Validate follow_mode -->
-  <xacro:if value="${'$(arg follow_mode)' != 'velocity' and '$(arg follow_mode)' != 'path'}">
-    <xacro:error level="fatal">
-      Invalid follow_mode '$(arg follow_mode)'. Must be 'velocity' or 'path'.
-    </xacro:error>
-  </xacro:if>
-
-  <!-- Clean topic construction & handling namespace -->
-  <xacro:property name="prefix" value="$(arg gazebo_topic_prefix)"/>
-  <xacro:property name="name"   value="$(arg actor_name)"/>
   <xacro:property name="publishpose" value="$(arg publish_pose)"/>
-  <xacro:property name="ns" value="${prefix + '/' if prefix else ''}${name}" />
-  <xacro:property name="vel_topic"  value="${ns}/cmd_vel" />
-  <xacro:property name="path_topic" value="${ns}/cmd_path" />
-  <xacro:property name="pose_topic" value="${ns}/pose" />
   <xacro:property name="publish_rate" value="$(arg pose_publish_rate)" />
 
   <!-- pose offsets -->
@@ -50,16 +36,13 @@
       <interpolate_x>true</interpolate_x>
     </animation>
     <plugin filename="libgazebo_ros_actor_plugin.so" name="gazebo_ros_actor_plugin::GazeboRosActorCommand">
-      <follow_mode>$(arg follow_mode)</follow_mode>
-      <vel_topic>${vel_topic}</vel_topic>
-      <path_topic>${path_topic}</path_topic>
-      <animation_factor>1.0</animation_factor>
+      <ros_namespace>$(arg ros_namespace)</ros_namespace>
+      <animation_factor>$(arg animation_factor)</animation_factor>
       <linear_tolerance>0.1</linear_tolerance>
       <linear_velocity>$(arg linear_velocity)</linear_velocity>
       <angular_tolerance>0.0872</angular_tolerance>
       <angular_velocity>2.5</angular_velocity>
       <default_rotation>1.57</default_rotation>
-      <pose_topic>${pose_topic}</pose_topic> 
       <publish_pose>${publishpose}</publish_pose>
       <pose_publish_rate>${publish_rate}</pose_publish_rate>
       <pose_offset_x>${poseoffset_x}</pose_offset_x> 
