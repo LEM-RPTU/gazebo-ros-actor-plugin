@@ -11,7 +11,7 @@ Parameters:
 
 The actor must already be spawned or spawn later: the client waits for the action server, so it
 cannot send the path too early. Exits once the actor reached the last waypoint (or the goal was
-rejected, aborted or canceled).
+rejected, aborted or canceled). Ctrl+C (also stopping the launch file) cancels the goal: the actor stops.
 """
 import math
 
@@ -21,6 +21,7 @@ from geometry_msgs.msg import PoseStamped
 from nav2_msgs.action import FollowPath
 from rclpy.action import ActionClient
 from rclpy.node import Node
+from rclpy.signals import SignalHandlerOptions
 
 
 class FollowPathClient(Node):
@@ -38,6 +39,7 @@ class FollowPathClient(Node):
         self.action_name = self.resolve_topic_name(self.get_parameter('action_name').value)
         self.action_client = ActionClient(self, FollowPath, self.action_name)
         self.last_feedback_log_time = None
+        self.goal_handle = None  # goal being walked, to cancel it on Ctrl+C
 
     def make_goal(self):
         goal = FollowPath.Goal()
@@ -70,6 +72,7 @@ class FollowPathClient(Node):
         send_goal_future = self.action_client.send_goal_async(self.make_goal(), feedback_callback=self.on_feedback)
         rclpy.spin_until_future_complete(self, send_goal_future)
         goal_handle = send_goal_future.result()
+        self.goal_handle = goal_handle
         if not goal_handle.accepted:
             self.get_logger().error('The actor rejected the path (see the Gazebo output for the reason)')
             return GoalStatus.STATUS_ABORTED
@@ -85,17 +88,26 @@ class FollowPathClient(Node):
             self.get_logger().warn(f'The path ended with status {status}')
         return status
 
+    def cancel(self):
+        """Cancels the goal (if one is being walked), so the actor stops where it is."""
+        if self.goal_handle is None or not self.goal_handle.accepted:
+            return
+        self.get_logger().info('Interrupted: canceling the path, the actor stops')
+        cancel_future = self.goal_handle.cancel_goal_async()
+        rclpy.spin_until_future_complete(self, cancel_future, timeout_sec=2.0)
+
 
 def main(args=None):
-    rclpy.init(args=args)
+    # No ROS signal handlers: by default they shut rclpy down on Ctrl+C, then the goal could no longer
+    # be canceled. Python's own KeyboardInterrupt is used instead.
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = FollowPathClient()
     try:
         node.run()
     except KeyboardInterrupt:
-        pass
+        node.cancel()
     node.destroy_node()
-    if rclpy.ok():  # Ctrl+C may have shut rclpy down already
-        rclpy.shutdown()
+    rclpy.shutdown()
 
 
 if __name__ == '__main__':

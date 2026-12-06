@@ -22,6 +22,7 @@ def generate_launch_description():
     model_name = LaunchConfiguration('model_name')
     path_file = LaunchConfiguration('path_file')
     max_velocity = LaunchConfiguration('max_velocity')
+    animation_factor = LaunchConfiguration('animation_factor')
 
     declare_model_name_cmd = DeclareLaunchArgument(
         name='model_name',
@@ -39,9 +40,11 @@ def generate_launch_description():
         description='Walking speed of the actor on the path, in m/s')
 
     gazebo_cmd = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(os.path.join(pkg_share, 'launch', 'gazebo.launch.py')),
-        # Must match <world name="..."> in config/worlds/move_actor.world, else /clock is not bridged.
-        launch_arguments={'world_name': 'default'}.items())
+        PythonLaunchDescriptionSource(os.path.join(pkg_share, 'launch', 'gazebo.launch.py')))
+
+    declare_animation_factor_cmd = DeclareLaunchArgument(
+        name='animation_factor', default_value='2.0',
+        description='Seconds of walking animation per metre walked: smaller = slower steps')
 
     # Spawn on the example circle (2, 0), facing along it.
     spawn_doctor_cmd = IncludeLaunchDescription(
@@ -52,6 +55,7 @@ def generate_launch_description():
             'y_pose': '0.0',
             'yaw_pose': '1.57',
             'max_velocity': max_velocity,
+            'animation_factor': animation_factor,
         }.items())
 
     # Runs in the actor's namespace, so its relative action name "follow_path" reaches this actor.
@@ -68,6 +72,7 @@ def generate_launch_description():
     ld.add_action(declare_model_name_cmd)
     ld.add_action(declare_path_file_cmd)
     ld.add_action(declare_max_velocity_cmd)
+    ld.add_action(declare_animation_factor_cmd)
     ld.add_action(gazebo_cmd)
     ld.add_action(spawn_doctor_cmd)
     ld.add_action(follow_path_client_cmd)

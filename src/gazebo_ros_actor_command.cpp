@@ -4,7 +4,7 @@ using namespace gazebo_ros_actor_plugin;
 
 GazeboRosActorCommand::GazeboRosActorCommand()
   : actorEntity_(gz::sim::kNullEntity),
-    animationFactor_(4.0),
+    animationFactor_(2.0),
     lastUpdate_(std::chrono::steady_clock::duration::zero()),
     linVelocity_(1.0),
     angVelocity_(IGN_DTOR(10)),
@@ -37,7 +37,7 @@ void GazeboRosActorCommand::StartRosNode(
     "~/cmd_vel", 10,
     std::bind(&GazeboRosActorCommand::VelCallback, this, std::placeholders::_1));
   if (this->publishPose_) {
-    this->posePub_ = this->rosNode_->create_publisher<geometry_msgs::msg::Pose>("~/pose", 10);
+    this->posePub_ = this->rosNode_->create_publisher<geometry_msgs::msg::PoseStamped>("~/pose", 10);
   }
   this->followPathServer_ = rclcpp_action::create_server<FollowPath>(
     this->rosNode_, "~/follow_path",
@@ -128,7 +128,7 @@ void GazeboRosActorCommand::Configure(
   if (_sdf->HasElement("pose_offset_yaw")) {
     offset_yaw = _sdf->Get<double>("pose_offset_yaw");
   }
-  this->pose_offset = gz::math::Pose3d(
+  this->poseOffset_ = gz::math::Pose3d(
     offset_x, offset_y, offset_z,
     offset_roll, offset_pitch, offset_yaw
   );
@@ -266,7 +266,7 @@ void GazeboRosActorCommand::HandleAccepted(const std::shared_ptr<FollowPathGoalH
     const gz::math::Pose3d worldPose(
       p.position.x, p.position.y, p.position.z,
       p.orientation.w, p.orientation.x, p.orientation.y, p.orientation.z);
-    const gz::math::Pose3d trajectoryPose = worldPose - this->pose_offset;
+    const gz::math::Pose3d trajectoryPose = worldPose - this->poseOffset_;
     waypoints.emplace_back(trajectoryPose.Pos().X(), trajectoryPose.Pos().Y(), trajectoryPose.Rot().Yaw());
   }
 
@@ -314,21 +314,25 @@ bool GazeboRosActorCommand::PublishIsDue(const std::chrono::steady_clock::durati
   return true;
 }
 
-void GazeboRosActorCommand::PublishPose(const gz::math::Pose3d &trajectoryPose) {
+void GazeboRosActorCommand::PublishPose(
+    const gz::math::Pose3d &trajectoryPose, const std::chrono::steady_clock::duration &simTime) {
   if (!this->posePub_) {
     return;
   }
 
-  // The trajectory pose is relative to the spawn pose; pose_offset turns it into the world frame.
-  const gz::math::Pose3d worldPose = trajectoryPose + this->pose_offset;
-  geometry_msgs::msg::Pose msg;
-  msg.position.x = worldPose.Pos().X();
-  msg.position.y = worldPose.Pos().Y();
-  msg.position.z = worldPose.Pos().Z();
-  msg.orientation.w = worldPose.Rot().W();
-  msg.orientation.x = worldPose.Rot().X();
-  msg.orientation.y = worldPose.Rot().Y();
-  msg.orientation.z = worldPose.Rot().Z();
+  // The trajectory pose is relative to the spawn pose; poseOffset_ turns it into the world frame.
+  const gz::math::Pose3d worldPose = trajectoryPose + this->poseOffset_;
+  geometry_msgs::msg::PoseStamped msg;
+  // Simulation time, the same time base as /clock (nodes with use_sim_time).
+  msg.header.stamp = rclcpp::Time(std::chrono::duration_cast<std::chrono::nanoseconds>(simTime).count(), RCL_ROS_TIME);
+  msg.header.frame_id = "world";
+  msg.pose.position.x = worldPose.Pos().X();
+  msg.pose.position.y = worldPose.Pos().Y();
+  msg.pose.position.z = worldPose.Pos().Z();
+  msg.pose.orientation.w = worldPose.Rot().W();
+  msg.pose.orientation.x = worldPose.Rot().X();
+  msg.pose.orientation.y = worldPose.Rot().Y();
+  msg.pose.orientation.z = worldPose.Rot().Z();
   this->posePub_->publish(msg);
 }
 
@@ -350,7 +354,7 @@ void GazeboRosActorCommand::PreUpdate(
   // Only skips publishing when nothing is due; the actor must move in every update.
   const bool publishDue = this->PublishIsDue(_info.simTime);
   if (publishDue) {
-    this->PublishPose(currentPose);
+    this->PublishPose(currentPose, _info.simTime);
   }
 
   gz::math::Pose3d newPose = currentPose;

@@ -30,7 +30,7 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
-#include <geometry_msgs/msg/pose.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/twist.hpp>
 #include <nav2_msgs/action/follow_path.hpp>
 
@@ -42,7 +42,9 @@ namespace gazebo_ros_actor_plugin {
 ///   ~/follow_path (nav2_msgs/action/FollowPath)     walk through the waypoints of a path, given in
 ///                                                    the world frame (frame_id "" or "world")
 /// A new goal aborts the running one, a cmd_vel message aborts the running goal, and canceling
-/// the goal stops the actor. It publishes its world-frame pose on ~/pose (geometry_msgs/Pose).
+/// the goal stops the actor. It publishes its pose on ~/pose (geometry_msgs/PoseStamped) in the
+/// frame "world" (the Gazebo world), stamped with the simulation time. No tf is published: how
+/// "world" relates to e.g. the robot's "map" is unknown (the robot can spawn anywhere).
 class GazeboRosActorCommand :
   public gz::sim::System,
   public gz::sim::ISystemConfigure,
@@ -76,7 +78,7 @@ class GazeboRosActorCommand :
 
    /// True once per 1 / posePublishRate_ of simulation time: then pose and feedback are published.
    bool PublishIsDue(const std::chrono::steady_clock::duration &simTime);
-   void PublishPose(const gz::math::Pose3d &trajectoryPose);
+   void PublishPose(const gz::math::Pose3d &trajectoryPose, const std::chrono::steady_clock::duration &simTime);
    /// Length of the rest of the path from currentPose (2D, in m). Needs mutex_.
    double RemainingPathLength(const gz::math::Pose3d &currentPose) const;
    /// Each returns the distance walked in this time step (drives the walking animation).
@@ -89,7 +91,7 @@ class GazeboRosActorCommand :
    rclcpp::executors::SingleThreadedExecutor::SharedPtr rosExecutor_;
    std::thread rosSpinThread_;
    rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr velSub_;
-   rclcpp::Publisher<geometry_msgs::msg::Pose>::SharedPtr posePub_;
+   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr posePub_;
    rclcpp_action::Server<FollowPath>::SharedPtr followPathServer_;
    // follow_path goal that is being walked (nullptr: none), guarded by mutex_. Whoever clears it
    // under the lock also ends the goal, so every goal is ended exactly once.
@@ -112,8 +114,8 @@ class GazeboRosActorCommand :
    double defaultRotation_;
    std::mutex mutex_;  // guards the commanded velocity, the path and activeGoal_
    bool publishPose_{true};
-   double posePublishRate_{20.0};  // also the rate of the follow_path feedback
-   gz::math::Pose3d pose_offset;
+   double posePublishRate_{30.0};  // also the rate of the follow_path feedback
+   gz::math::Pose3d poseOffset_;
    std::chrono::steady_clock::duration lastPublishTime_{0};
 };
 

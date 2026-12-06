@@ -16,13 +16,10 @@ find_package(rclcpp REQUIRED)
 find_package(rclcpp_action REQUIRED)
 find_package(nav2_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
-find_package(nav_msgs REQUIRED)
 find_package(ignition-gazebo6 REQUIRED)
 find_package(ignition-plugin1 REQUIRED)
 find_package(ignition-common4 REQUIRED)
 find_package(ignition-math6 REQUIRED)
-find_package(ignition-transport11 REQUIRED)
-find_package(ignition-msgs8 REQUIRED)
 
 # Add plugin library
 add_library(${PROJECT_NAME} SHARED
@@ -39,7 +36,6 @@ ament_target_dependencies(${PROJECT_NAME}
   rclcpp_action
   nav2_msgs
   geometry_msgs
-  nav_msgs
 )
 
 target_link_libraries(${PROJECT_NAME}

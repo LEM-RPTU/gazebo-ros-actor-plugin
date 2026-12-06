@@ -123,6 +123,7 @@ ros2 launch gazebo_ros_actor_plugin spawn.DoctorFemaleWalk.launch.py model_name:
 | `actor_namespace` | `""` | ROS namespace of the actor |
 | `x_pose`, `y_pose`, `z_pose`, `roll_pose`, `pitch_pose`, `yaw_pose` | `0.0` | Spawn pose in the Gazebo world (m, rad) |
 | `max_velocity` | `1.0` | Walking speed on a path (m/s) |
+| `animation_factor` | skin's value (`2.0`, running skin `1.0`) | Seconds of walking animation per metre walked: smaller = slower steps |
 | `publish_pose` | `true` | Publish the actor's pose |
 | `pose_publish_rate` | `30.0` | Rate of the pose and of the action feedback (Hz) |
 
@@ -140,7 +141,7 @@ relative to that node: `/<actor_namespace>/<model_name>/...`, e.g. `/Doctor1/cmd
 |------|------|-------------|
 | `~/cmd_vel` (subscribed) | `geometry_msgs/msg/Twist` | Walk with `linear.x` (m/s) and turn with `angular.z` (rad/s). The last command is kept until the next one. |
 | `~/follow_path` (action server) | `nav2_msgs/action/FollowPath` | Walk straight from waypoint to waypoint of `path`, at `max_velocity`. |
-| `~/pose` (published) | `geometry_msgs/msg/Pose` | Pose of the actor in the Gazebo world frame. Only with `publish_pose:=true`. |
+| `~/pose` (published) | `geometry_msgs/msg/PoseStamped` | Pose of the actor in frame `world` (the Gazebo world), stamped with the simulation time. Only with `publish_pose:=true`. No tf is published: how `world` relates to the robot's `map` is unknown, since the robot can spawn anywhere in the world. |
 
 **The newest command wins:**
 - a new `follow_path` goal aborts the running one,
@@ -176,9 +177,9 @@ files fill them in).
 | `ros_namespace` | `""` | ROS namespace of the actor's node |
 | `linear_velocity` | `1.0` | Walking speed on a path (m/s) |
 | `linear_tolerance` | `0.1` | Distance at which a waypoint counts as reached (m) |
-| `animation_factor` | `4.0` | Animation speed per walked distance (the skins use 1.0 to 2.0) |
+| `animation_factor` | `2.0` | Seconds of walking animation per metre walked (the running skin uses 1.0, see the spawn argument) |
 | `publish_pose` | `true` | Publish `~/pose` |
-| `pose_publish_rate` | `20.0` | Rate of `~/pose` and of the action feedback (Hz) |
+| `pose_publish_rate` | `30.0` | Rate of `~/pose` and of the action feedback (Hz) |
 | `pose_offset_x/_y/_z/_roll/_pitch/_yaw` | `0.0` | Spawn pose of the actor in the world; needed to convert between the world frame and the actor's own trajectory frame (the spawn launch files set it to the spawn pose) |
 | `angular_velocity`, `angular_tolerance`, `default_rotation` | | Read, but currently not used |
 

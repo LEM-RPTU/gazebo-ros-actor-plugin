@@ -25,7 +25,7 @@ def generate_launch_description():
     )
     world_name_arg = DeclareLaunchArgument(
         'world_name', 
-        default_value='move_actor', 
+        default_value='default',  # <world name> in config/worlds/move_actor.world; must match for /clock
         description='Gazebo world name'
     )
 

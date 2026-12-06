@@ -27,6 +27,7 @@ def generate_launch_description():
     linear_velocity = LaunchConfiguration('max_velocity', default='1.0')
     publish_pose = LaunchConfiguration('publish_pose', default='true')
     pose_publish_rate = LaunchConfiguration('pose_publish_rate', default='30.0')
+    animation_factor = LaunchConfiguration('animation_factor')
     gazebo_resource_path = LaunchConfiguration('gazebo_resource_path')
 
     declare_model_name_cmd = DeclareLaunchArgument(
@@ -85,7 +86,7 @@ def generate_launch_description():
 
     declare_max_velocity_cmd = DeclareLaunchArgument(
         name='max_velocity',
-        default_value='3.0',
+        default_value='1.0',
         description='Walking speed on a path, in m/s (fixed at spawn; cmd_vel sets its own speed)'
     )
 
@@ -101,6 +102,12 @@ def generate_launch_description():
         description='Publishing rate of the actor pose in Hz.'
     )
 
+    declare_animation_factor_cmd = DeclareLaunchArgument(
+        name='animation_factor',
+        default_value='1.0',
+        description='Seconds of walking animation per metre walked: smaller = slower steps'
+    )
+
     model_string = Command([
         'xacro ', xacro_sdf_model_path,
         ' actor_name:=', model_name,
@@ -108,6 +115,7 @@ def generate_launch_description():
         ' linear_velocity:=', linear_velocity,
         ' publish_pose:=', publish_pose,
         ' pose_publish_rate:=', pose_publish_rate,
+        ' animation_factor:=', animation_factor,
         ' pose_offset_x:=', x_pose,
         ' pose_offset_y:=', y_pose,
         ' pose_offset_z:=', z_pose,
@@ -158,6 +166,7 @@ def generate_launch_description():
     ld.add_action(declare_max_velocity_cmd)
     ld.add_action(declare_publish_pose_cmd)
     ld.add_action(declare_pose_publish_rate_cmd)
+    ld.add_action(declare_animation_factor_cmd)
     # Gazebo model path adding / environmet variables
     ld.add_action(append_gazebo_model_path_env_models) 
     ld.add_action(gz_resource_path)
